@@ -1,12 +1,12 @@
 package com.snapreel.app.ui.viewer
 
 import android.net.Uri
-import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -24,12 +24,18 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.snapreel.app.data.repository.FolderLoadError
 import com.snapreel.app.data.repository.displayMessage
 import com.snapreel.app.ui.common.FolderAccessLost
 import com.snapreel.app.ui.theme.*
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+// Switch playback when the incoming reel covers 60% of the viewport. The gap around
+// the midpoint keeps a small reversal during a drag from starting another video.
+private const val PLAYBACK_PAGE_MAX_OFFSET = 0.4f
 
 @Suppress("DEPRECATION")
 @Composable
@@ -209,20 +215,40 @@ private fun ReelsContent(
         pageCount = { uiState.mediaItems.size }
     )
     val pages by viewModel.pages.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mediaItems by rememberUpdatedState(uiState.mediaItems)
     val hapticsEnabled by rememberUpdatedState(uiState.settings.hapticFeedback)
     var lastSettledUri by remember { mutableStateOf<Uri?>(null) }
+    val flingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+    )
 
-    // React to page changes
-    LaunchedEffect(pagerState.settledPage) {
-        val page = pagerState.settledPage
-        val settledUri = uiState.mediaItems.getOrNull(page)?.uri
-        // One tick per settle on a different item (never on the initial settle).
-        if (settledUri != null && shouldTick(lastSettledUri, settledUri, hapticsEnabled)) {
-            view.performHapticFeedback(hapticTickConstant())
+    LaunchedEffect(pagerState, lifecycleOwner, viewModel) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow {
+                if (!pagerState.isScrollInProgress) {
+                    pagerState.settledPage
+                } else {
+                    pagerState.currentPage.takeIf { abs(pagerState.currentPageOffsetFraction) <= PLAYBACK_PAGE_MAX_OFFSET }
+                }
+            }.collect { page ->
+                if (page != null && page != viewModel.uiState.value.currentIndex) {
+                    viewModel.onPageSelected(page)
+                }
+            }
         }
-        lastSettledUri = settledUri
-        viewModel.onPageSettled(page)
-        viewModel.saveLastViewed(folderUri, page)
+    }
+
+    LaunchedEffect(pagerState, folderUri) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val settledUri = mediaItems.getOrNull(page)?.uri ?: return@collect
+            if (shouldTick(lastSettledUri, settledUri, hapticsEnabled)) {
+                view.performHapticFeedback(hapticTickConstant())
+            }
+            lastSettledUri = settledUri
+            viewModel.saveLastViewed(folderUri, page)
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -230,10 +256,11 @@ private fun ReelsContent(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
             beyondViewportPageCount = 1,
+            flingBehavior = flingBehavior,
             key = { uiState.mediaItems[it].uri.toString() }
         ) { pageIndex ->
             val mediaItem = uiState.mediaItems[pageIndex]
-            val isCurrentPage = pagerState.settledPage == pageIndex
+            val isCurrentPage = uiState.currentIndex == pageIndex
 
             if (mediaItem.isVideo) {
                 VideoPage(
@@ -243,7 +270,7 @@ private fun ReelsContent(
                     isCurrentPage = isCurrentPage,
                     isPlaying = uiState.isPlaying,
                     isMuted = uiState.isMuted,
-                    showControls = uiState.showControls,
+                    showControls = isCurrentPage && uiState.showControls,
                     showFileName = uiState.settings.showFileName,
                     aspectRatioMode = uiState.settings.aspectRatioMode,
                     // Zero logic in lambdas — just call ViewModel
@@ -259,13 +286,13 @@ private fun ReelsContent(
             } else {
                 ImagePage(
                     mediaItem = mediaItem,
-                    isCurrentPage = isCurrentPage,
-                    showControls = uiState.showControls,
+                    isCurrentPage = pagerState.settledPage == pageIndex,
+                    showControls = isCurrentPage && uiState.showControls,
                     showFileName = uiState.settings.showFileName,
-                    autoAdvance = uiState.settings.autoAdvanceImages,
+                    autoAdvance = uiState.settings.autoAdvanceImages && !pagerState.isScrollInProgress,
                     autoAdvanceDelay = uiState.settings.autoAdvanceDelaySeconds,
                     aspectRatioMode = uiState.settings.aspectRatioMode,
-                    onTap = { viewModel.onImageTap() },
+                    onTap = { if (isCurrentPage) viewModel.onImageTap() },
                     onAutoAdvance = {
                         if (pageIndex < uiState.mediaItems.size - 1) {
                             scope.launch {

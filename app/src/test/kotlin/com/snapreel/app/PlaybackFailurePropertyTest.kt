@@ -106,10 +106,8 @@ class PlaybackFailurePropertyTest {
                 "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED", "ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES",
                 -> PlaybackFailureKind.UNSUPPORTED to false
                 "ERROR_CODE_DECODER_INIT_FAILED", "ERROR_CODE_DECODER_QUERY_FAILED", "ERROR_CODE_DECODING_FAILED",
-                "ERROR_CODE_DECODING_RESOURCES_RECLAIMED", "ERROR_CODE_AUDIO_TRACK_INIT_FAILED",
-                "ERROR_CODE_AUDIO_TRACK_WRITE_FAILED", "ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED",
-                "ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED",
-                -> PlaybackFailureKind.DECODER_BUSY to true
+                -> PlaybackFailureKind.DECODER_FAILED to true
+                "ERROR_CODE_DECODING_RESOURCES_RECLAIMED" -> PlaybackFailureKind.DECODER_BUSY to true
                 else -> PlaybackFailureKind.UNKNOWN to true
             }
             assertEquals(name, expected, f.kind to f.transient)
@@ -123,8 +121,10 @@ class PlaybackFailurePropertyTest {
             val a = PlaybackErrorPolicy.classify(code)
             assertEquals(a, PlaybackErrorPolicy.classify(code))
             assertTrue(a.message.isNotBlank())
-            if (a.kind == PlaybackFailureKind.DECODER_BUSY || a.kind == PlaybackFailureKind.UNKNOWN) assertTrue(a.transient)
-            else assertFalse(a.transient)
+            assertEquals(
+                a.kind in setOf(PlaybackFailureKind.DECODER_BUSY, PlaybackFailureKind.DECODER_FAILED, PlaybackFailureKind.UNKNOWN),
+                a.transient,
+            )
         }
     }
 
@@ -338,7 +338,7 @@ class PlaybackFailurePropertyTest {
                             ?.takeIf { it.isVideo }?.let { pool.fail(it.uri, e.code) }
                         Event.Tap -> if (cur.isVideo) vm.onVideoTap() else vm.onImageTap()
                         Event.Retry -> vm.retry()
-                        is Event.Swipe -> (s.currentIndex + e.delta).takeIf { it in items.indices }?.let { vm.onPageSettled(it) }
+                        is Event.Swipe -> (s.currentIndex + e.delta).takeIf { it in items.indices }?.let { vm.onPageSelected(it) }
                     }
                     ShadowLooper.idleMainLooper()
                     val after = vm.uiState.value

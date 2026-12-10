@@ -82,6 +82,7 @@ fun VideoPage(
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnDoubleTapLeft by rememberUpdatedState(onDoubleTapLeft)
     val currentOnDoubleTapRight by rememberUpdatedState(onDoubleTapRight)
+    val acceptsGestures by rememberUpdatedState(isCurrentPage)
 
     val showSeekLeft = remember { mutableStateOf(false) }
     val showSeekRight = remember { mutableStateOf(false) }
@@ -128,8 +129,8 @@ fun VideoPage(
     }
 
     // Update progress bar from this page's player position
-    LaunchedEffect(isCurrentPage, isDraggingSlider, player) {
-        if (isCurrentPage && !isDraggingSlider && player != null) {
+    LaunchedEffect(isCurrentPage, showControls, isDraggingSlider, player) {
+        if (isCurrentPage && showControls && !isDraggingSlider && player != null) {
             while (true) {
                 val p = player
                 currentTime.longValue = p.currentPosition
@@ -151,10 +152,10 @@ fun VideoPage(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = {
-                        // Uses rememberUpdatedState — always fresh
-                        currentOnTap()
+                        if (acceptsGestures) currentOnTap()
                     },
                     onDoubleTap = { offset ->
+                        if (!acceptsGestures) return@detectTapGestures
                         val tapX = offset.x
                         val screenWidthPx = screenWidth * density
                         if (tapX < screenWidthPx / 2) {
@@ -186,9 +187,8 @@ fun VideoPage(
             )
         }
 
-        // 2. Hardware-Accelerated Video Player: every composed video page has its own view,
-        // bound to its pooled player, so a prepared neighbor already shows its first frame.
-        run {
+        // Prepared neighbors keep their existing surface when they become current.
+        if (player != null) {
             AndroidView(
                 factory = { context ->
                     PlayerView(context).apply {
@@ -222,7 +222,7 @@ fun VideoPage(
         AnimatedVisibility(
             visible = !isFirstFrameRendered,
             enter = fadeIn(tween(0)),
-            exit = fadeOut(tween(200))
+            exit = fadeOut(tween(80))
         ) {
             coil3.compose.AsyncImage(
                 model = previewRequest,
@@ -239,7 +239,7 @@ fun VideoPage(
         }
 
         // Failure overlay: message + Retry. Swipes pass through to the pager.
-        if (failure != null) {
+        if (isCurrentPage && failure != null) {
             PlaybackFailureOverlay(
                 message = failure.message,
                 onRetry = onRetry,
@@ -252,7 +252,7 @@ fun VideoPage(
 
         // Center play icon — visible when video is paused (State C)
         AnimatedVisibility(
-            visible = !isPlaying && failure == null,
+            visible = isCurrentPage && !isPlaying && failure == null,
             enter = scaleIn(initialScale = 0.5f, animationSpec = tween(200)) + fadeIn(tween(200)),
             exit = fadeOut(tween(300)),
             modifier = Modifier.align(Alignment.Center)

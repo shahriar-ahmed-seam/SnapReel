@@ -101,7 +101,7 @@ class ReelsViewerViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(mediaItems = cached, isLoading = false, currentIndex = safeIndex, error = null)
                 }
-                onPageSettled(safeIndex)
+                onPageSelected(safeIndex)
                 return@launch
             }
 
@@ -123,7 +123,7 @@ class ReelsViewerViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(mediaItems = items, isLoading = false, currentIndex = safeIndex, error = null)
                     }
-                    onPageSettled(safeIndex)
+                    onPageSelected(safeIndex)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -151,7 +151,7 @@ class ReelsViewerViewModel @Inject constructor(
         }
     }
 
-    fun onPageSettled(index: Int) {
+    fun onPageSelected(index: Int) {
         val items = _uiState.value.mediaItems
         if (index < 0 || index >= items.size) return
 

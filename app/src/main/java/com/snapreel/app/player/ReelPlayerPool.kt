@@ -11,8 +11,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer.DecoderInitializationException
+import androidx.media3.exoplayer.video.MediaCodecVideoDecoderException
 import com.snapreel.app.data.model.MediaItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,9 +76,10 @@ interface PlayerPool {
 class ReelPlayerPool(
     context: Context,
     private val maxPlayers: Int = SlotPlanner.MAX_CAPACITY,
-    private val playerFactory: () -> ExoPlayer = { buildDefaultPlayer(context.applicationContext) },
+    private val playerFactory: (() -> ExoPlayer)? = null,
 ) : PlayerPool {
 
+    private val applicationContext = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
     private val slots = List(maxPlayers.coerceIn(1, SlotPlanner.MAX_CAPACITY)) { Slot() }
     private val states = LinkedHashMap<Uri, PageState>()
@@ -87,8 +90,9 @@ class ReelPlayerPool(
     private var items: List<MediaItem> = emptyList()
     private var currentIndex = -1
     private var currentUri: Uri? = null
+    @Volatile private var preferBundledVp9 = false
 
-    /** Shrinks when a neighbor reports decoder exhaustion; never below 1. */
+    /** Shrinks when decoders fail; never below 1. */
     var capacity: Int = slots.size
         private set
 
@@ -146,7 +150,7 @@ class ReelPlayerPool(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (boundUri() == null) return
-                onSlotError(this@Slot, error.errorCode)
+                onSlotError(this@Slot, error)
             }
         }
     }
@@ -191,6 +195,7 @@ class ReelPlayerPool(
         for (slot in slots) {
             val p = slot.player ?: continue
             if (slot.uri != null && slot.uri == currentUri) {
+                if (!slot.prepared) prepare(slot)
                 if (playCurrent) {
                     if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
                     p.playWhenReady = true
@@ -226,7 +231,7 @@ class ReelPlayerPool(
     }
 
     /** Binds the slots to the planned pages: kept pages are untouched, others are unbound or newly bound. */
-    private fun applyPlan() {
+    private fun applyPlan(releaseUnboundPlayers: Boolean = false) {
         if (released) return
         val planned = SlotPlanner.plan(items, currentIndex, capacity, slots.map { it.uri }, exclude = failedNeighbors)
             .map { uri ->
@@ -238,7 +243,9 @@ class ReelPlayerPool(
                 }
             }
         // Unbind first so a URI moving between slots never has two players.
-        slots.forEachIndexed { i, slot -> if (slot.uri != null && slot.uri != planned[i]) unbind(slot) }
+        slots.forEachIndexed { i, slot ->
+            if (slot.uri != null && slot.uri != planned[i]) unbind(slot, releaseUnboundPlayers)
+        }
         slots.forEachIndexed { i, slot ->
             val target = planned[i]
             if (target != null && slot.uri == null) bind(slot, target)
@@ -247,7 +254,7 @@ class ReelPlayerPool(
     }
 
     private fun bind(slot: Slot, uri: Uri) {
-        val player = slot.player ?: playerFactory().also { p ->
+        val player = slot.player ?: createPlayer().also { p ->
             p.addListener(slot.listener)
             p.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
             slot.player = p
@@ -263,20 +270,29 @@ class ReelPlayerPool(
         if (uri == currentUri || neighborsMayPrepare) prepare(slot)
     }
 
+    private fun createPlayer() = playerFactory?.invoke() ?: buildDefaultPlayer(applicationContext) { preferBundledVp9 }
+
     private fun prepare(slot: Slot) {
         val p = slot.player ?: return
         slot.prepared = true
         p.prepare()
     }
 
-    private fun unbind(slot: Slot) {
+    private fun unbind(slot: Slot, releasePlayer: Boolean = false) {
         val uri = slot.uri ?: return
-        slot.player?.let { p ->
-            p.playWhenReady = false
-            p.stop()
-            p.clearMediaItems()
-        }
         slot.uri = null
+        slot.player?.let { p ->
+            if (releasePlayer) {
+                p.removeListener(slot.listener)
+                p.release()
+                slot.player = null
+                slot.surfaceAttached = false
+            } else {
+                p.playWhenReady = false
+                p.stop()
+                p.clearMediaItems()
+            }
+        }
         slot.prepared = false
         slot.autoRetried = false
         states.remove(uri)
@@ -293,18 +309,30 @@ class ReelPlayerPool(
         if (!p.playWhenReady && p.playbackState == Player.STATE_READY) p.seekTo(p.currentPosition)
     }
 
-    private fun onSlotError(slot: Slot, errorCode: Int) {
+    private fun onSlotError(slot: Slot, error: PlaybackException) {
         if (released) return
         val uri = slot.uri ?: return
-        val failure = PlaybackErrorPolicy.classify(errorCode)
+        val failure = PlaybackErrorPolicy.classify(error)
+        val failedHardwareDecoder = (error.cause as? MediaCodecVideoDecoderException)?.codecInfo
+            ?.takeIf { error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED && it.hardwareAccelerated }
         if (uri == currentUri) {
-            if (failure.transient && !slot.autoRetried) {
+            val retryNormally = failure.transient && !slot.autoRetried
+            val format = (error as? ExoPlaybackException)?.rendererFormat
+            val retryWithBundledVp9 = !preferBundledVp9 && playerFactory == null &&
+                failure.kind == PlaybackFailureKind.DECODER_FAILED &&
+                (error.cause is MediaCodecVideoDecoderException || error.cause is DecoderInitializationException) &&
+                format != null && Vp9Decoder.supports(format)
+            if (retryNormally || retryWithBundledVp9) {
                 slot.autoRetried = true
-                if (failure.kind == PlaybackFailureKind.DECODER_BUSY) {
+                if (retryWithBundledVp9) preferBundledVp9 = true
+                if (retryWithBundledVp9 || failedHardwareDecoder != null) {
+                    capacity = 1
+                } else if (failure.kind == PlaybackFailureKind.DECODER_BUSY) {
                     busyTrim = true
-                    applyPlan()
                 }
-                slot.player?.prepare()
+                if (capacity == 1 || busyTrim) applyPlan(releaseUnboundPlayers = true)
+                update(uri) { it.copy(firstFrameRendered = false) }
+                prepare(slot)
             } else {
                 update(uri) { it.copy(failure = failure) }
             }
@@ -434,7 +462,7 @@ class ReelPlayerPool(
         const val WARM_UP_DELAY_MS = 300L
 
         /** The production player: short buffers for local files, 16 MiB target, decoder fallback. */
-        fun buildDefaultPlayer(context: Context): ExoPlayer {
+        fun buildDefaultPlayer(context: Context, preferBundledVp9: () -> Boolean = { false }): ExoPlayer {
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     1_000, // min buffer
@@ -444,7 +472,7 @@ class ReelPlayerPool(
                 )
                 .setTargetBufferBytes(16 * 1024 * 1024)
                 .build()
-            val renderersFactory = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+            val renderersFactory = Vp9RenderersFactory(context, preferBundledVp9)
             return ExoPlayer.Builder(context)
                 .setLoadControl(loadControl)
                 .setRenderersFactory(renderersFactory)

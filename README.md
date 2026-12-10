@@ -65,7 +65,7 @@ Later versions are offered inside the app (Home screen at launch, or **Settings 
 | Video | `mp4`, `mkv`, `webm`, `3gp`, `mov`, `avi`, `m4v`, `ts`, `flv` |
 | Image | `jpg`, `jpeg`, `png`, `webp`, `gif`, `bmp` |
 
-Playback uses the device's hardware decoders, so codec support (for example HEVC or AV1) depends on the phone.
+Playback prefers the phone's decoders. SnapReel includes a libvpx fallback for VP9, including 4:2:2 video. Support for other codecs, such as HEVC and AV1, depends on the phone.
 
 ## Privacy and permissions
 
@@ -115,7 +115,7 @@ Key design points:
 
 ## Building from source
 
-Requirements: JDK 17 or newer and the Android SDK (API 36). Android Studio is optional.
+Use JDK 17 or newer, Android SDK API 36, NDK `28.2.13676358`, and CMake `3.22.1`. The libvpx build uses a POSIX shell, GNU Make, GNU diffutils and Perl. The first native build downloads the pinned libvpx source. Android Studio is optional.
 
 ```bash
 git clone https://github.com/shahriar-ahmed-seam/SnapReel.git

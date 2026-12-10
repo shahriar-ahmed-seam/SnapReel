@@ -480,7 +480,7 @@ object Adapters {
 
         override fun controlsTimeout() = vm.onControlsTimeout()
         override fun appPaused() = vm.onAppPaused()
-        override fun settle(index: Int) = vm.onPageSettled(index)
+        override fun settle(index: Int) = vm.onPageSelected(index)
         override fun toggleMute() = vm.toggleMute()
         override fun close() = store.clear()
     }
