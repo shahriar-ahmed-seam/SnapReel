@@ -8,7 +8,7 @@ SnapReel is an offline, full-screen video and photo viewer for folders on your A
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/library-light.jpg" width="230" alt="SnapReel photo and video library in light mode"> | <img src="docs/screenshots/reel-dark.jpg" width="230" alt="Full-screen playback in SnapReel"> | <img src="docs/screenshots/settings-dark.jpg" width="230" alt="SnapReel settings in dark mode"> |
 
-Pick a folder to browse its photos and videos. Swipe between items, tap a video to pause, or turn on Auto-Scroll. Tap near the side of the viewer to reveal playback controls. In v1.3.4, Lock sits above Mute. Swipe in from the screen edge to reveal Android's navigation controls.
+Pick a folder to browse its photos and videos. Swipe between items, tap a video to pause, or turn on Auto-Scroll. Tap near the side of the viewer to reveal playback controls. Lock sits beside Back. Tap the viewer while locked to briefly show Unlock. Swipe in from the screen edge to reveal Android's navigation controls.
 
 ## Install or update
 
