@@ -1,0 +1,58 @@
+name: Publish signed APK
+
+on:
+  push:
+    branches: ['publish/**']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-signed-apk
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify the signed APK and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^publish/(v[0-9]+\.[0-9]+\.[0-9]+)-[0-9]+-[0-9]+$ ]]
+          tag="${BASH_REMATCH[1]}"
+          apk="SnapReel-$tag.apk"
+          [[ "$(git diff --name-only HEAD^ HEAD)" == "$apk" ]]
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          comparison=$(python3 -c 'import sys; a,b=[tuple(map(int, v[1:].split("."))) for v in sys.argv[1:]]; print((a>b)-(a<b))' "$tag" "$latest")
+          if [[ "$comparison" == 1 ]]; then
+            build_tools="$ANDROID_HOME/build-tools/36.0.0"
+            if [[ ! -x "$build_tools/apksigner" ]]; then
+              sdkmanager --install 'build-tools;36.0.0'
+            fi
+            signer=$("$build_tools/apksigner" verify --print-certs "$apk")
+            grep -Fxq 'Signer #1 certificate SHA-256 digest: 61ad7d7ee4fe2744f4c4112d35b267cedbfc1909cde96028b4d070cf585b9e49' <<< "$signer"
+            badging=$("$build_tools/aapt" dump badging "$apk")
+            [[ "$badging" == "package: name='com.snapreel.app' versionCode='"* && "$badging" == *" versionName='${tag#v}'"* ]]
+            code=$(sed -nE "s/^package: .*versionCode='([0-9]+)'.*/\1/p" <<< "$badging")
+            gh release download "$latest" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --output "$RUNNER_TEMP/previous.apk"
+            previous=$("$build_tools/aapt" dump badging "$RUNNER_TEMP/previous.apk" |
+              sed -nE "s/^package: .*versionCode='([0-9]+)'.*/\1/p")
+            [[ "$code" =~ ^[0-9]+$ && "$previous" =~ ^[0-9]+$ && "$code" -gt "$previous" ]]
+            notes='Signed Android APK.'
+            if [[ "$tag" == v1.3.4 ]]; then
+              notes='Lock sits above Mute, the media counter stays on the top row, and Android navigation buttons hide while SnapReel is open. Photo reels preload display-quality images and the updater can check releases during GitHub API rate limits.'
+            fi
+            gh release create "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --target main \
+              --title "SnapReel $tag" --notes "$notes" --latest
+          fi
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
