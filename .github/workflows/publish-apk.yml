@@ -22,6 +22,11 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Install Android APK verification tools
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: build-tools;36.0.0
+
       - name: Verify the signed APK and publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,9 +41,6 @@ jobs:
           comparison=$(python3 -c 'import sys; a,b=[tuple(map(int, v[1:].split("."))) for v in sys.argv[1:]]; print((a>b)-(a<b))' "$tag" "$latest")
           if [[ "$comparison" == 1 ]]; then
             build_tools="$ANDROID_HOME/build-tools/36.0.0"
-            if [[ ! -x "$build_tools/apksigner" ]]; then
-              sdkmanager --install 'build-tools;36.0.0'
-            fi
             signer=$("$build_tools/apksigner" verify --print-certs "$apk")
             grep -Fxq 'Signer #1 certificate SHA-256 digest: 61ad7d7ee4fe2744f4c4112d35b267cedbfc1909cde96028b4d070cf585b9e49' <<< "$signer"
             badging=$("$build_tools/aapt" dump badging "$apk")
